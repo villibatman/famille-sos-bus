@@ -1,0 +1,44 @@
+name: Horaires de bus (chaque nuit)
+
+on:
+  schedule:
+    - cron: "0 1 * * *"   # 2h du matin à Paris (3h en été), avant la mise à jour du serveur à 3h30
+  workflow_dispatch: {}    # bouton « Run workflow » pour lancer à la main
+  push:                    # et tout de suite quand le script change
+    branches: [main]
+    paths: ["build.py", ".github/workflows/nuit.yml"]
+
+permissions:
+  contents: write          # publier les fichiers dans la « release » donnees
+
+concurrency:
+  group: nuit
+  cancel-in-progress: false
+
+jobs:
+  decoupe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Découper les gros réseaux
+        run: python3 build.py out
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view donnees >/dev/null 2>&1 || gh release create donnees --title "Horaires découpés" --notes "Mis à jour chaque nuit. Données : transport.data.gouv.fr (licence ODbL)."
+          ls out/*.bin >/dev/null 2>&1 && gh release upload donnees out/*.bin --clobber
+          gh release upload donnees out/index.json --clobber
+
+      - name: Garder le dépôt actif (GitHub coupe les tâches de nuit après 60 jours sans activité)
+        run: |
+          date -u +"%Y-%m-%d %H:%M UTC" > derniere-nuit.txt
+          python3 -c "import json;d=json.load(open('out/index.json'));print(len(d['nets']),'réseaux,',len(d['fails']),'échecs')" >> derniere-nuit.txt
+          git config user.name "famille-sos-bus"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add derniere-nuit.txt
+          git commit -m "Nuit du $(date -u +%Y-%m-%d)" || true
+          git push
