@@ -14,7 +14,7 @@ demandés (requêtes HTTP « Range ») : quelques Ko au lieu de centaines de Mo.
 
 Aucune donnée personnelle ici : seulement des horaires publics.
 """
-import csv, datetime, gzip, hashlib, io, json, os, struct, sys, time, urllib.request, zipfile
+import array, csv, datetime, gzip, hashlib, io, json, os, struct, sys, time, urllib.request, zipfile
 
 API = os.environ.get("FAMILLE_PLUS", "https://atvrqumcisihwwbuhyio.supabase.co/functions/v1/famille-plus")
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
@@ -104,33 +104,53 @@ def build(net, zpath, out):
             except ValueError:
                 d = 0
             trips[r["trip_id"]] = [r["trip_id"], r["route_id"], r["service_id"], (r.get("trip_headsign") or "")[:80], d]
-    # horaires, rangés par arrêt ; le dernier arrêt d'une course ne prend personne
-    by_stop, last = {}, {}
-    for r in rows(z, "stop_times.txt"):
-        tid = r.get("trip_id")
-        if tid not in trips:
-            continue
-        t = r.get("departure_time") or r.get("arrival_time")
-        if not t:
-            continue
-        try:
-            seq, dep = int(r.get("stop_sequence") or 0), secs(t)
-        except ValueError:
-            continue
-        by_stop.setdefault(r["stop_id"], []).append([tid, seq, dep, 1 if r.get("pickup_type") == "1" else 0])
-        if seq >= last.get(tid, -1):
-            last[tid] = seq
+    # horaires, rangés par arrêt, en tableaux d'entiers (Île-de-France : ~20 millions de passages)
+    # le dernier arrêt d'une course ne prend personne
+    tids = list(trips)
+    tnum = {t: i for i, t in enumerate(tids)}
+    last = array.array("l", [-1]) * len(tids)
+    by_stop = {}
+    with z.open("stop_times.txt") as f:
+        rd = csv.reader(io.TextIOWrapper(f, encoding="utf-8-sig", errors="replace", newline=""))
+        head = [h.strip() for h in next(rd, [])]
+        ci = {h: i for i, h in enumerate(head)}
+        it, iseq, ist = ci["trip_id"], ci["stop_sequence"], ci["stop_id"]
+        idep, iarr, ipk = ci.get("departure_time"), ci.get("arrival_time"), ci.get("pickup_type")
+        n = len(head)
+        for r in rd:
+            if len(r) < n:
+                continue
+            k = tnum.get(r[it])
+            if k is None:
+                continue
+            t = (r[idep] if idep is not None else "") or (r[iarr] if iarr is not None else "")
+            if not t:
+                continue
+            try:
+                seq, dep = int(r[iseq] or 0), secs(t)
+            except ValueError:
+                continue
+            a = by_stop.get(r[ist])
+            if a is None:
+                a = by_stop[r[ist]] = array.array("l")
+            a.extend((k, seq, dep * 2 + (1 if ipk is not None and r[ipk] == "1" else 0)))
+            if seq > last[k]:
+                last[k] = seq
     # blocs par arrêt
-    blocks, offs = [], {}
-    for sid, lst in by_stop.items():
+    blocks, offs, pos = [], {}, 0
+    nst = len(by_stop)
+    for sid in list(by_stop):
+        a = by_stop.pop(sid)
+        lst = sorted(zip(a[0::3], a[1::3], a[2::3]), key=lambda x: x[2])
         tr, ti, st = [], {}, []
-        for tid, seq, dep, np in sorted(lst, key=lambda x: x[2]):
-            if tid not in ti:
-                ti[tid] = len(tr)
-                tr.append(trips[tid])
-            st.append([ti[tid], seq, dep, 1 if np or seq == last[tid] else 0])
+        for k, seq, dp in lst:
+            if k not in ti:
+                ti[k] = len(tr)
+                tr.append(trips[tids[k]])
+            st.append([ti[k], seq, dp >> 1, 1 if (dp & 1) or seq == last[k] else 0])
         b = gz({"tr": tr, "st": st})
-        offs[sid] = (sum(len(x) for x in blocks), len(b))
+        offs[sid] = (pos, len(b))
+        pos += len(b)
         blocks.append(b)
     head = {
         "id": net["id"], "version": net["version"], "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -146,7 +166,7 @@ def build(net, zpath, out):
         for b in blocks:
             f.write(b)
     return {"version": net["version"], "built": head["built"], "size": os.path.getsize(out), "stops": len(stops),
-            "with_times": len(by_stop), "trips": len(trips), "secs": round(time.time() - t0, 1)}
+            "with_times": nst, "trips": len(trips), "secs": round(time.time() - t0, 1)}
 
 
 def main():
