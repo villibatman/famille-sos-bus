@@ -20,6 +20,7 @@ API = os.environ.get("FAMILLE_PLUS", "https://atvrqumcisihwwbuhyio.supabase.co/f
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 DAYS = 100           # jours de circulation calculés à l'avance
 MAX_ZIP = 400e6      # au-delà, on laisse tomber
+FMT = 2              # change quand le contenu des fichiers change : le serveur relit tout
 
 
 def get(url, data=None, timeout=300):
@@ -109,6 +110,7 @@ def build(net, zpath, out):
     tids = list(trips)
     tnum = {t: i for i, t in enumerate(tids)}
     last = array.array("l", [-1]) * len(tids)
+    last_stop = [None] * len(tids)
     by_stop = {}
     with z.open("stop_times.txt") as f:
         rd = csv.reader(io.TextIOWrapper(f, encoding="utf-8-sig", errors="replace", newline=""))
@@ -136,6 +138,13 @@ def build(net, zpath, out):
             a.extend((k, seq, dep * 2 + (1 if ipk is not None and r[ipk] == "1" else 0)))
             if seq > last[k]:
                 last[k] = seq
+                last_stop[k] = r[ist]
+    # trains SNCF : la « direction » est un numéro de train → on met le nom du terminus
+    names = {x[0]: x[1] for x in stops}
+    for k, tid in enumerate(tids):
+        h = trips[tid][3]
+        if (not h or h.isdigit()) and last_stop[k] in names:
+            trips[tid][3] = names[last_stop[k]][:80]
     # blocs par arrêt
     blocks, offs, pos = [], {}, 0
     nst = len(by_stop)
@@ -205,7 +214,7 @@ def main():
             if not net.get("local_zip") and os.path.exists(zp):
                 os.remove(zp)
     with open(os.path.join(OUT, "index.json"), "w") as f:
-        json.dump({"built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "nets": index, "fails": fails}, f, ensure_ascii=False)
+        json.dump({"fmt": FMT, "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "nets": index, "fails": fails}, f, ensure_ascii=False)
     print("terminé :", len(index), "réseaux,", len(fails), "échecs")
 
 
